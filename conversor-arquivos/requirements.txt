@@ -1,0 +1,5 @@
+pdf2docx
+pdfplumber
+openpyxl
+pypdf
+pywin32; sys_platform == "win32"

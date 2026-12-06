@@ -1,0 +1,67 @@
+name: Conversor de Arquivos - gerar instalador
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "conversor-arquivos/**"
+      - ".github/workflows/conversor-arquivos.yml"
+
+permissions:
+  contents: write
+
+env:
+  VERSAO: "1.0"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: conversor-arquivos
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar bibliotecas
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Compilar o .exe
+        run: >
+          python -m PyInstaller --noconfirm --windowed --name ConversorArquivos
+          --collect-all pdf2docx --collect-all pdfplumber --collect-all pymupdf
+          app.py
+
+      - name: Autoteste do .exe compilado
+        run: |
+          $p = Start-Process -FilePath "dist\ConversorArquivos\ConversorArquivos.exe" `
+               -ArgumentList "--autoteste","$env:RUNNER_TEMP\autoteste" -Wait -PassThru
+          Get-Content "$env:RUNNER_TEMP\autoteste\autoteste.txt"
+          if ($p.ExitCode -ne 0) { throw "Autoteste falhou (codigo $($p.ExitCode))" }
+
+      - name: Gerar instalador (Inno Setup)
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersao=$env:VERSAO" instalador.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup falhou" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ConversorArquivos_Setup
+          path: conversor-arquivos/Output/*.exe
+
+      - name: Publicar para download
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: conversor-v${{ env.VERSAO }}
+          name: Conversor de Arquivos v${{ env.VERSAO }}
+          body: Instalador do Conversor de Arquivos. Baixe o arquivo .exe abaixo e execute.
+          files: conversor-arquivos/Output/*.exe
+          overwrite_files: true

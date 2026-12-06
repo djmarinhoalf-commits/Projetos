@@ -1,0 +1,32 @@
+CONVERSOR DE ARQUIVOS - v1.0 (06/12/2026)
+==========================================
+
+O que faz (tudo no seu computador, sem internet e sem limite de uso):
+  - PDF -> Word         (mantém texto, tabelas e formatação)
+  - Word -> PDF         (usa o próprio Microsoft Word)
+  - PDF -> Excel        (extrai as tabelas; converte 1.234,56 em número e dd/mm/aaaa em data)
+  - Excel -> PDF        (usa o próprio Microsoft Excel, todas as abas)
+  - Juntar PDFs         (na ordem que você escolher)
+  - Dividir PDF         (uma página por arquivo ou por intervalos: 1-3, 5, 8-10)
+
+Aceita vários arquivos de uma vez. Nunca sobrescreve: se o nome existir, cria _2, _3...
+
+
+INSTALAÇÃO (uma vez só por computador)
+--------------------------------------
+1. Instale o Python: https://www.python.org/downloads/
+   IMPORTANTE: na primeira tela do instalador marque "Add python.exe to PATH".
+2. Dê dois cliques em INSTALAR.bat e aguarde terminar.
+3. Para usar: dois cliques em ABRIR.bat.
+
+Opcional - gerar um .exe (não precisa de Python nos outros computadores):
+   dois cliques em GERAR_EXE.bat. O programa fica em dist\ConversorArquivos\
+
+
+LIMITAÇÕES
+----------
+- PDF escaneado (foto/imagem) não tem texto: o programa avisa. Para isso seria
+  preciso OCR (reconhecimento de texto), que não está nesta versão.
+- PDF -> Excel depende de o PDF ter a tabela organizada em colunas. Relatórios
+  com layout muito livre podem sair com colunas misturadas: confira os totais.
+- Códigos com zero à esquerda (CNPJ, 00123) ficam como texto, de propósito.
