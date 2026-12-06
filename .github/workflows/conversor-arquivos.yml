@@ -12,7 +12,7 @@ permissions:
   contents: write
 
 env:
-  VERSAO: "1.0"
+  VERSAO: "1.1"
 
 jobs:
   build:
@@ -33,10 +33,17 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller
 
+      - name: Baixar idioma portugues do OCR (Tesseract)
+        run: |
+          New-Item -ItemType Directory -Force tessdata | Out-Null
+          Invoke-WebRequest "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/por.traineddata" -OutFile tessdata\por.traineddata
+          (Get-Item tessdata\por.traineddata).Length
+
       - name: Compilar o .exe
         run: >
           python -m PyInstaller --noconfirm --windowed --name ConversorArquivos
           --collect-all pdf2docx --collect-all pdfplumber --collect-all pymupdf
+          --hidden-import ocr --add-data "tessdata;tessdata"
           app.py
 
       - name: Autoteste do .exe compilado

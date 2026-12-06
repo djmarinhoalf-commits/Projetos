@@ -5,7 +5,7 @@ Todas as conversões rodam localmente no computador (nenhum arquivo sai da máqu
 
 Funções:
     pdf_para_word, word_para_pdf, pdf_para_excel, excel_para_pdf,
-    juntar_pdfs, dividir_pdf
+    pdf_pesquisavel (OCR), juntar_pdfs, dividir_pdf
 """
 import os
 import re
@@ -14,7 +14,7 @@ import shutil
 import subprocess
 from datetime import datetime
 
-VERSAO = "1.0"
+VERSAO = "1.1"
 
 
 # ----------------------------------------------------------------------------
@@ -30,16 +30,6 @@ def caminho_saida(arquivo_origem, nova_extensao, pasta_destino=None, sufixo=""):
         destino = os.path.join(pasta, f"{base}_{n}{nova_extensao}")
         n += 1
     return destino
-
-
-def _tem_texto(pdf_path, paginas_teste=3):
-    """Retorna False quando o PDF parece ser só imagem (escaneado)."""
-    import pdfplumber
-    with pdfplumber.open(pdf_path) as pdf:
-        for pagina in pdf.pages[:paginas_teste]:
-            if (pagina.extract_text() or "").strip():
-                return True
-    return False
 
 
 def _libreoffice():
@@ -72,16 +62,106 @@ def _converter_libreoffice(origem, destino):
 # ----------------------------------------------------------------------------
 # PDF -> Word
 # ----------------------------------------------------------------------------
-def pdf_para_word(pdf_path, pasta_destino=None, log=print):
+def _paginas_sem_texto(pdf_path):
+    """Índices das páginas que não têm texto (escaneadas)."""
+    import pymupdf
+    with pymupdf.open(pdf_path) as doc:
+        return [i for i, pg in enumerate(doc) if not pg.get_text().strip()]
+
+
+def pdf_para_word(pdf_path, pasta_destino=None, corrigir_placas=True, log=print):
     from pdf2docx import Converter
-    if not _tem_texto(pdf_path):
-        log("  Aviso: o PDF parece ser escaneado (imagem). O Word sairá com imagens, sem texto editável.")
+    import pymupdf
     destino = caminho_saida(pdf_path, ".docx", pasta_destino)
+    with pymupdf.open(pdf_path) as d:
+        total = len(d)
+    sem_texto = _paginas_sem_texto(pdf_path)
+    if sem_texto:
+        import ocr
+        if not ocr.disponivel():
+            raise RuntimeError("PDF escaneado e os dados de OCR não foram encontrados.")
+        log(f"  {len(sem_texto)} de {total} página(s) escaneada(s): usando OCR...")
+        return _word_por_ocr(pdf_path, destino, sem_texto, corrigir_placas, log)
     cv = Converter(pdf_path)
     try:
         cv.convert(destino)
     finally:
         cv.close()
+    return destino
+
+
+def _word_por_ocr(pdf_path, destino, sem_texto, corrigir_placas, log):
+    """Monta o Word a partir do OCR (texto em parágrafos + tabelas com grade).
+    Páginas que já têm texto entram com o texto extraído direto."""
+    import pymupdf
+    import ocr
+    from docx import Document
+    from docx.shared import Pt
+    from docx.enum.text import WD_BREAK
+
+    doc = Document()
+    estilo = doc.styles["Normal"]
+    estilo.font.name = "Calibri"
+    estilo.font.size = Pt(11)
+
+    def add_paragrafos(palavras):
+        linhas = ocr.agrupar_linhas(palavras)
+        if not linhas:
+            return
+        alt = sorted(p[3] - p[1] for _, ps in linhas for p in ps)
+        alt = alt[len(alt) // 2]
+        paragrafo, y_ant, h_ant = [], None, None
+        for y, ps in linhas:
+            texto = " ".join(p[4] for p in ps)
+            letras = [ch for ch in texto if ch.isalpha()]
+            if len(letras) >= 4 and texto == texto.upper() and len(ps) <= 12:  # título em maiúsculas
+                if paragrafo:
+                    doc.add_paragraph(" ".join(paragrafo))
+                    paragrafo = []
+                doc.add_paragraph().add_run(texto).bold = True
+                y_ant, h_ant = y, None
+                continue
+            h = sorted(p[3] - p[1] for p in ps)[len(ps) // 2]
+            mudou_fonte = h_ant is not None and abs(h - h_ant) > 0.25 * min(h, h_ant)
+            if paragrafo and (mudou_fonte or (y_ant is not None and y - y_ant > alt * 2.0)):
+                doc.add_paragraph(" ".join(paragrafo))
+                paragrafo = []
+            paragrafo.append(texto)
+            y_ant, h_ant = y, h
+        if paragrafo:
+            doc.add_paragraph(" ".join(paragrafo))
+
+    with pymupdf.open(pdf_path) as pdf:
+        for i, pagina in enumerate(pdf):
+            if i > 0:
+                doc.paragraphs[-1].add_run().add_break(WD_BREAK.PAGE) if doc.paragraphs \
+                    else doc.add_paragraph()
+            if i not in sem_texto:
+                for bloco in pagina.get_text("blocks"):
+                    if bloco[4].strip():
+                        doc.add_paragraph(" ".join(bloco[4].split()))
+                continue
+            log(f"  OCR página {i + 1}/{len(pdf)}...")
+            a = ocr.analisar_pagina(pagina, corrigir_placas)
+            if a["tabela"]:
+                topo, base = a["linhas_y"][0], a["linhas_y"][-1]
+                acima = [p for p in a["fora"] if p[3] <= topo]
+                abaixo = [p for p in a["fora"] if p[3] > topo]
+                add_paragrafos(acima)
+                ncol = max(len(r) for r in a["tabela"])
+                t = doc.add_table(rows=0, cols=ncol)
+                t.style = "Table Grid"
+                for r_i, linha in enumerate(a["tabela"]):
+                    cels = t.add_row().cells
+                    for c_i, v in enumerate(linha):
+                        cels[c_i].text = v
+                        if r_i == 0:
+                            for run in cels[c_i].paragraphs[0].runs:
+                                run.bold = True
+                add_paragrafos(abaixo)
+            else:
+                add_paragrafos(a["palavras"])
+    doc.save(destino)
     return destino
 
 
@@ -175,20 +255,27 @@ def _converter_valor(texto):
     return t
 
 
-def pdf_para_excel(pdf_path, pasta_destino=None, uma_aba=False, converter_numeros=True, log=print):
+def pdf_para_excel(pdf_path, pasta_destino=None, uma_aba=False, converter_numeros=True,
+                   corrigir_placas=True, log=print):
     """
     Extrai as tabelas do PDF para Excel.
     uma_aba=True  -> todas as tabelas empilhadas numa única aba
     uma_aba=False -> uma aba por tabela (Pag1_Tab1, Pag1_Tab2...)
+    Páginas escaneadas passam por OCR automaticamente (abas com sufixo _OCR).
     Se uma página não tiver tabela detectável, o texto dela vai linha a linha.
     """
     import pdfplumber
+    import pymupdf
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment
     from openpyxl.utils import get_column_letter
 
-    if not _tem_texto(pdf_path):
-        raise RuntimeError("O PDF parece ser escaneado (imagem). Não há texto para extrair sem OCR.")
+    sem_texto = set(_paginas_sem_texto(pdf_path))
+    if sem_texto:
+        import ocr
+        if not ocr.disponivel():
+            raise RuntimeError("PDF escaneado e os dados de OCR não foram encontrados.")
+        log(f"  {len(sem_texto)} página(s) escaneada(s): usando OCR...")
 
     destino = caminho_saida(pdf_path, ".xlsx", pasta_destino)
     wb = Workbook()
@@ -225,40 +312,56 @@ def pdf_para_excel(pdf_path, pasta_destino=None, uma_aba=False, converter_numero
 
     total_tabelas = 0
     ws_unica = wb.create_sheet("Dados") if uma_aba else None
-    prox_linha = 1
-    with pdfplumber.open(pdf_path) as pdf:
+    prox_linha = [1]
+
+    def gravar(nome_aba, rotulo, linhas, cabecalho=True):
+        if uma_aba:
+            ws_unica.cell(row=prox_linha[0], column=1, value=rotulo).font = Font(bold=True, italic=True)
+            prox_linha[0] = escrever(ws_unica, linhas, prox_linha[0] + 1, cabecalho) + 1
+        else:
+            ws = wb.create_sheet(nome_aba[:31])
+            escrever(ws, linhas, cabecalho=cabecalho)
+            if cabecalho:
+                ws.freeze_panes = "A2"
+
+    with pdfplumber.open(pdf_path) as pdf, pymupdf.open(pdf_path) as pdf_mu:
         for n_pag, pagina in enumerate(pdf.pages, start=1):
+            if (n_pag - 1) in sem_texto:
+                log(f"  OCR página {n_pag}/{len(pdf.pages)}...")
+                a = ocr.analisar_pagina(pdf_mu[n_pag - 1], corrigir_placas)
+                if a["tabela"]:
+                    total_tabelas += 1
+                    gravar(f"Pag{n_pag}_Tab1_OCR", f"Página {n_pag} - Tabela 1 (OCR)", a["tabela"])
+                else:
+                    linhas = [ocr.dividir_colunas(ps) for _, ps in ocr.agrupar_linhas(a["palavras"])]
+                    if linhas:
+                        multi = sum(1 for l in linhas if len(l) > 1) >= max(2, len(linhas) // 3)
+                        if multi:
+                            total_tabelas += 1
+                        gravar(f"Pag{n_pag}_OCR", f"Página {n_pag} (OCR)", linhas, cabecalho=False)
+                continue
+
             tabelas = pagina.extract_tables()
             if not tabelas:
-                # tenta modo por alinhamento de texto (tabelas sem linhas de grade)
-                tabelas = pagina.extract_tables({"vertical_strategy": "text",
-                                                 "horizontal_strategy": "text"})
-                tabelas = [t for t in tabelas if t and len(t) > 1 and max(len(r) for r in t) > 1]
+                # tabela sem linhas de grade: agrupa as palavras por linha e separa
+                # as colunas pelos espaços largos (não corta palavras ao meio)
+                import ocr
+                palavras = [(x0, y0, x1, y1, t) for x0, y0, x1, y1, t, *_ in
+                            pdf_mu[n_pag - 1].get_text("words")]
+                linhas = [ocr.dividir_colunas(ps) for _, ps in ocr.agrupar_linhas(palavras)]
+                if sum(1 for l in linhas if len(l) > 1) >= max(2, len(linhas) // 3):
+                    tabelas = [linhas]
             if tabelas:
                 for n_tab, tab in enumerate(tabelas, start=1):
                     tab = [r for r in tab if any((c or "").strip() for c in r)]
                     if not tab:
                         continue
                     total_tabelas += 1
-                    if uma_aba:
-                        ws_unica.cell(row=prox_linha, column=1,
-                                      value=f"Página {n_pag} - Tabela {n_tab}").font = Font(bold=True, italic=True)
-                        prox_linha = escrever(ws_unica, tab, prox_linha + 1) + 1
-                    else:
-                        ws = wb.create_sheet(f"Pag{n_pag}_Tab{n_tab}"[:31])
-                        escrever(ws, tab)
-                        ws.freeze_panes = "A2"
+                    gravar(f"Pag{n_pag}_Tab{n_tab}", f"Página {n_pag} - Tabela {n_tab}", tab)
             else:
                 texto = (pagina.extract_text() or "").splitlines()
                 if texto:
-                    linhas = [[l] for l in texto]
-                    if uma_aba:
-                        ws_unica.cell(row=prox_linha, column=1,
-                                      value=f"Página {n_pag} - texto").font = Font(bold=True, italic=True)
-                        prox_linha = escrever(ws_unica, linhas, prox_linha + 1, cabecalho=False) + 1
-                    else:
-                        ws = wb.create_sheet(f"Pag{n_pag}_Texto"[:31])
-                        escrever(ws, linhas, cabecalho=False)
+                    gravar(f"Pag{n_pag}_Texto", f"Página {n_pag} - texto", [[l] for l in texto], cabecalho=False)
 
     if not wb.sheetnames:
         wb.create_sheet("Vazio").cell(row=1, column=1, value="Nenhum conteúdo encontrado.")
@@ -266,6 +369,32 @@ def pdf_para_excel(pdf_path, pasta_destino=None, uma_aba=False, converter_numero
         ajustar_larguras(ws)
     wb.save(destino)
     log(f"  {total_tabelas} tabela(s) encontrada(s).")
+    if sem_texto:
+        log("  Atenção: texto vindo de OCR. Confira valores e totais antes de usar.")
+    return destino
+
+
+# ----------------------------------------------------------------------------
+# OCR -> PDF pesquisável (dá para selecionar, copiar e buscar o texto)
+# ----------------------------------------------------------------------------
+def pdf_pesquisavel(pdf_path, pasta_destino=None, corrigir_placas=True, log=print):
+    import pymupdf
+    import ocr
+    if not ocr.disponivel():
+        raise RuntimeError("Os dados de OCR não foram encontrados junto do programa.")
+    destino = caminho_saida(pdf_path, ".pdf", pasta_destino, sufixo="_OCR")
+    with pymupdf.open(pdf_path) as origem, pymupdf.open() as saida:
+        feitas = 0
+        for i, pagina in enumerate(origem):
+            if pagina.get_text().strip():
+                saida.insert_pdf(origem, from_page=i, to_page=i)  # já tem texto: copia
+                continue
+            log(f"  OCR página {i + 1}/{len(origem)}...")
+            ocr.pagina_pesquisavel(saida, pagina, ocr.analisar_pagina(pagina, corrigir_placas))
+            feitas += 1
+        if feitas == 0:
+            log("  O PDF já tinha texto em todas as páginas; nada a fazer.")
+        saida.save(destino, garbage=3, deflate=True)
     return destino
 
 

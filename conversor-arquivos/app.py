@@ -28,7 +28,7 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(f"Conversor de Arquivos  v{conv.VERSAO}")
-        self.geometry("760x560")
+        self.geometry("880x580")
         self.minsize(680, 500)
         self.fila = queue.Queue()
         self.ocupado = False
@@ -50,10 +50,15 @@ class App(tk.Tk):
         self.abas = ttk.Notebook(self)
         self.abas.pack(fill="both", expand=False, padx=10, pady=10)
 
-        self._aba_simples("PDF → Word", TIPOS_PDF, conv.pdf_para_word)
+        self.var_placas = tk.BooleanVar(value=True)
+        placas = lambda: {"corrigir_placas": self.var_placas.get()}
+        self._aba_simples("PDF → Word", TIPOS_PDF, conv.pdf_para_word, placas,
+                          "PDF escaneado é lido por OCR automaticamente.")
         self._aba_simples("Word → PDF", TIPOS_WORD, conv.word_para_pdf)
         self._aba_pdf_excel()
         self._aba_simples("Excel → PDF", TIPOS_EXCEL, conv.excel_para_pdf)
+        self._aba_simples("OCR (PDF pesquisável)", TIPOS_PDF, conv.pdf_pesquisavel, placas,
+                          "Transforma PDF escaneado em PDF com texto selecionável e pesquisável (Ctrl+F).")
         self._aba_juntar()
         self._aba_dividir()
 
@@ -65,6 +70,7 @@ class App(tk.Tk):
         ttk.Entry(dest, textvariable=self.var_destino).pack(side="left", fill="x", expand=True, padx=5)
         ttk.Button(dest, text="Escolher...", command=self._escolher_destino).pack(side="left")
         ttk.Button(dest, text="Limpar", command=lambda: self.var_destino.set("")).pack(side="left", padx=(5, 0))
+        ttk.Checkbutton(dest, text="Corrigir placas no OCR", variable=self.var_placas).pack(side="left", padx=(12, 0))
         ttk.Label(self, text="(em branco = mesma pasta do arquivo original; nunca sobrescreve arquivo existente)",
                   foreground="#777", padding=(10, 0)).pack(anchor="w")
 
@@ -129,13 +135,18 @@ class App(tk.Tk):
             ttk.Button(botoes, text="▼ Descer", command=lambda: mover(1)).pack(fill="x")
         return lista
 
-    def _aba_simples(self, titulo, tipos, funcao):
+    def _aba_simples(self, titulo, tipos, funcao, extras=None, dica=""):
         aba = ttk.Frame(self.abas, padding=10)
         self.abas.add(aba, text=titulo)
         ttk.Label(aba, text="Selecione um ou mais arquivos:").pack(anchor="w")
         lista = self._lista_arquivos(aba, tipos)
-        ttk.Button(aba, text=f"Converter  ({titulo})", style="Grande.TButton",
-                   command=lambda: self._rodar_lote(lista, funcao, {})).pack(anchor="e", pady=(8, 0))
+        rodape = ttk.Frame(aba)
+        rodape.pack(fill="x", pady=(8, 0))
+        if dica:
+            ttk.Label(rodape, text=dica, foreground="#555").pack(side="left")
+        ttk.Button(rodape, text=f"Converter  ({titulo})", style="Grande.TButton",
+                   command=lambda: self._rodar_lote(lista, funcao, extras() if extras else {})
+                   ).pack(side="right")
 
     def _aba_pdf_excel(self):
         aba = ttk.Frame(self.abas, padding=10)
@@ -152,7 +163,8 @@ class App(tk.Tk):
         ttk.Button(aba, text="Converter  (PDF → Excel)", style="Grande.TButton",
                    command=lambda: self._rodar_lote(
                        lista, conv.pdf_para_excel,
-                       {"uma_aba": var_uma.get(), "converter_numeros": var_num.get()})
+                       {"uma_aba": var_uma.get(), "converter_numeros": var_num.get(),
+                        "corrigir_placas": self.var_placas.get()})
                    ).pack(anchor="e", pady=(8, 0))
 
     def _aba_juntar(self):
@@ -307,6 +319,26 @@ def autoteste(pasta):
         from openpyxl import load_workbook
         valor = load_workbook(r2).worksheets[0]["D2"].value
         assert abs(float(valor) - 1234.56) < 0.001, f"valor lido: {valor!r}"
+        # OCR: transforma o PDF em imagem (como um escaneado) e lê de volta
+        import ocr
+        assert ocr.disponivel(), "tessdata não encontrado no pacote"
+        scan = os.path.join(pasta, "escaneado.pdf")
+        src = fitz.open(pdf)
+        dsc = fitz.open()
+        pix = src[0].get_pixmap(dpi=200, colorspace=fitz.csGRAY)
+        nova = dsc.new_page(width=src[0].rect.width, height=src[0].rect.height)
+        nova.insert_image(nova.rect, pixmap=pix)
+        dsc.save(scan)
+        dsc.close()
+        src.close()
+        r5 = conv.pdf_para_excel(scan, pasta, log=linhas.append)
+        v_ocr = load_workbook(r5).worksheets[0]["D2"].value
+        assert isinstance(v_ocr, float) and abs(v_ocr - 1234.56) < 0.001, f"OCR leu: {v_ocr!r}"
+        r6 = conv.pdf_pesquisavel(scan, pasta, log=linhas.append)
+        assert "1.234,56" in fitz.open(r6)[0].get_text(), "PDF pesquisável sem o texto"
+        r7 = conv.pdf_para_word(scan, pasta, log=linhas.append)
+        assert os.path.getsize(r7) > 0
+        linhas.append(f"OCR OK (valor lido: {v_ocr})")
         r3 = conv.juntar_pdfs([pdf, pdf], os.path.join(pasta, "juntado.pdf"))
         r4 = conv.dividir_pdf(r3, "", pasta)
         assert len(r4) == 2

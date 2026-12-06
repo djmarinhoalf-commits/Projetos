@@ -1,5 +1,8 @@
 pdf2docx
+pymupdf
 pdfplumber
 openpyxl
 pypdf
+opencv-python-headless
+numpy
 pywin32; sys_platform == "win32"

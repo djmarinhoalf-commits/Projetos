@@ -1,0 +1,6 @@
+tessdata/
+__pycache__/
+build/
+dist/
+Output/
+*.spec
